@@ -191,27 +191,7 @@
 
     <h4>💧 Irrigation Management</h4>
 
-    <!-- RECORD IRRIGATION -->
-    {% if session['role'] in ['Admin', 'Data Clerk'] %}
-    <div class="form-section">
-        <h6>Record Irrigation</h6>
-        <form method="POST" action="{{ url_for('activities.irrigation') }}">
-            <div class="mb-2">
-                <label>Date</label>
-                <input type="date" name="date" class="form-control" required>
-            </div>
-            <div class="mb-2">
-                <label>Field</label>
-                <input type="text" name="field" class="form-control" required>
-            </div>
-            <div class="mb-2">
-                <label>Irrigation Applied (mm)</label>
-                <input type="number" step="0.1" name="irrigation" class="form-control" required>
-            </div>
-            <button class="btn btn-success w-100">💾 Save Record</button>
-        </form>
-    </div>
-    {% endif %}
+    <!-- TAM refill events are created automatically when an irrigation round is opened. -->
 
     <!-- MOISTURE GRAPH CONTROLS -->
     <div class="form-section">
@@ -259,6 +239,15 @@
         </div>
 
     </div>
+
+
+    <a href="{{ url_for('activities.irrigation_operations') }}" class="btn btn-info w-100 mb-2">
+        💧 Open Irrigation Operations
+    </a>
+
+    <a href="{{ url_for('water_resources.dashboard') }}" class="btn btn-outline-light w-100 mb-2">
+        📊 Water Resources Monitoring
+    </a>
 
    <!-- REPORTS -->
 <div class="form-section p-3 bg-secondary rounded">

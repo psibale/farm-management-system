@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Water Resources Monitoring · Farm Management System</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/bootstrap.min.css') }}">
+  <style>
+    :root{--green:#176b3a;--dark:#124c2c;--page:#f3f6f5;--ink:#23332b;--muted:#6b7a70}
+    body{background:var(--page);color:var(--ink);font-family:Segoe UI,Arial,sans-serif}
+    .topbar{background:linear-gradient(110deg,var(--dark),var(--green));color:#fff;padding:22px 26px;border-radius:0 0 18px 18px}
+    .card{border:0;border-radius:15px;box-shadow:0 6px 22px rgba(20,55,35,.08)}
+    .card-header{background:#fff;border-bottom:1px solid #e8efea;font-weight:700;border-radius:15px 15px 0 0!important}
+    .metric{font-size:1.8rem;font-weight:800;color:var(--green)}.muted{color:var(--muted);font-size:.88rem}
+    .table thead th{font-size:.78rem;text-transform:uppercase;letter-spacing:.03em;color:#617166;background:#f7faf8;white-space:nowrap}
+    .table td{vertical-align:middle;font-size:.88rem}.section-note{background:#eef7f1;border-left:4px solid var(--green);padding:10px 13px;border-radius:8px;font-size:.88rem}
+    .chart-wrap{height:260px;position:relative}.chart-wrap canvas{width:100%;height:100%}
+    @media(max-width:768px){.topbar{border-radius:0;padding:18px}.table-responsive{font-size:.8rem}}
+  </style>
+</head>
+<body>
+<header class="topbar">
+  <div class="container-fluid d-flex flex-wrap justify-content-between align-items-center gap-3">
+    <div><div class="small text-white-50">DCGL · MAIN ESTATE</div><h2 class="mb-1">💧 Water Resources Monitoring</h2><div class="text-white-50">Canal intake and DAM14 / DAM30 gauge readings</div></div>
+    <div class="d-flex gap-2"><a class="btn btn-light btn-sm" href="{{ url_for('activities.irrigation_operations') }}">Irrigation Operations</a><a class="btn btn-outline-light btn-sm" href="{{ url_for('dashboard') }}">Main Dashboard</a></div>
+  </div>
+</header>
+<main class="container-fluid py-4 px-lg-4">
+  {% with messages = get_flashed_messages(with_categories=true) %}{% for category,message in messages %}<div class="alert alert-{{ category }} alert-dismissible fade show" role="alert">{{ message }}<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button></div>{% endfor %}{% endwith %}
+  <div class="section-note mb-3"><strong>Reading schedule:</strong> main canal intake at 06:00 in cusecs; DAM14 and DAM30 gauges at 05:30, 12:00 and 14:00 in percent (0–100%). Gauge percentages are stored as observed readings. Dam volume calculations are not included until capacity measurements are available.</div>
+  <div class="row g-3 mb-4">
+    <div class="col-6 col-xl-3"><div class="card p-3 h-100"><div class="muted">Intake readings in view</div><div class="metric">{{ intake_count }}</div><div class="muted">Main canal · cusecs</div></div></div>
+    <div class="col-6 col-xl-3"><div class="card p-3 h-100"><div class="muted">Gauge readings in view</div><div class="metric">{{ gauge_count }}</div><div class="muted">DAM14 and DAM30 · %</div></div></div>
+    <div class="col-12 col-xl-6"><div class="card p-3 h-100"><div class="d-flex justify-content-between align-items-center"><strong>Today’s schedule alerts</strong><span class="badge {{ 'bg-danger' if alerts else 'bg-success' }}">{{ alerts|length }} pending</span></div>
+      {% if alerts %}<ul class="mb-0 mt-2">{% for alert in alerts %}<li>{{ alert.time }} · {{ alert.label }} reading is missing</li>{% endfor %}</ul>{% else %}<div class="muted mt-2">No scheduled readings are overdue right now.</div>{% endif %}
+    </div></div>
+  </div>
+
+  <div class="row g-3 mb-4">
+    <div class="col-12 col-xl-4"><div class="card h-100"><div class="card-header py-3">Record 06:00 main canal intake</div><div class="card-body">
+      <form method="post"><input type="hidden" name="action" value="intake"><div class="mb-3"><label class="form-label" for="intake-date">Reading date</label><input class="form-control" id="intake-date" type="date" name="date" value="{{ today }}" max="{{ today }}" required></div>
+      <div class="mb-3"><label class="form-label" for="intake-value">Intake flow (cusecs)</label><input class="form-control" id="intake-value" type="number" name="reading" min="0" step="any" required></div><button class="btn btn-success">Save intake reading</button></form>
+    </div></div></div>
+    <div class="col-12 col-xl-8"><div class="card h-100"><div class="card-header py-3">Record DAM14 / DAM30 gauge</div><div class="card-body">
+      <form method="post" class="row g-3 align-items-end"><input type="hidden" name="action" value="gauge"><div class="col-12 col-md-3"><label class="form-label" for="gauge-date">Reading date</label><input class="form-control" id="gauge-date" type="date" name="date" value="{{ today }}" max="{{ today }}" required></div>
+      <div class="col-6 col-md-3"><label class="form-label" for="gauge-dam">Dam</label><select class="form-select" id="gauge-dam" name="dam" required><option value="DAM14">DAM14</option><option value="DAM30">DAM30</option></select></div>
+      <div class="col-6 col-md-3"><label class="form-label" for="gauge-time">Scheduled time</label><select class="form-select" id="gauge-time" name="time" required>{% for t in gauge_times %}<option value="{{ t }}">{{ t }}</option>{% endfor %}</select></div>
+      <div class="col-6 col-md-2"><label class="form-label" for="gauge-value">Gauge (%)</label><input class="form-control" id="gauge-value" type="number" name="reading" min="0" max="100" step="any" required></div>
+      <div class="col-6 col-md-1"><button class="btn btn-success w-100">Save</button></div></form>
+    </div></div></div>
+  </div>
+
+  <section class="card mb-4"><div class="card-header py-3 d-flex flex-wrap justify-content-between align-items-center gap-2"><span>Historical graphs</span><form class="d-flex flex-wrap gap-2" method="get"><label class="visually-hidden" for="filter-start">From</label><input class="form-control form-control-sm" id="filter-start" type="date" name="start" value="{{ start }}" aria-label="From date"><label class="visually-hidden" for="filter-end">To</label><input class="form-control form-control-sm" id="filter-end" type="date" name="end" value="{{ end }}" aria-label="To date"><button class="btn btn-sm btn-outline-success">Filter</button><a class="btn btn-sm btn-outline-secondary" href="{{ url_for('water_resources.dashboard') }}">Clear</a><a class="btn btn-sm btn-success" href="{{ url_for('water_resources.export_report', start=start, end=end) }}">Download Excel report</a></form></div>
+    <div class="card-body"><div class="row g-4"><div class="col-12 col-lg-5"><h6>Main canal intake · cusecs</h6><div class="chart-wrap"><canvas id="intake-chart" aria-label="Historical main canal intake readings in cusecs"></canvas></div></div><div class="col-12 col-lg-7"><h6>DAM14 and DAM30 · gauge percent</h6><div class="chart-wrap"><canvas id="gauge-chart" aria-label="Historical dam gauge readings in percent"></canvas></div></div></div></div>
+  </section>
+
+  <section class="card mb-4"><div class="card-header py-3">Main canal intake history</div><div class="table-responsive"><table class="table table-hover mb-0"><thead><tr><th>Date</th><th>Time</th><th>Reading</th><th>Recorded by</th></tr></thead><tbody>
+  {% for row in intake %}<tr><td>{{ row['Date'] }}</td><td>{{ row['Time'] }}</td><td>{{ row['Reading (cusecs)'] }} cusecs</td><td>{{ row['Recorded By'] }}</td></tr>{% else %}<tr><td colspan="4" class="text-center text-muted py-4">No intake readings in this date range.</td></tr>{% endfor %}</tbody></table></div></section>
+  <section class="card"><div class="card-header py-3">DAM gauge history</div><div class="table-responsive"><table class="table table-hover mb-0"><thead><tr><th>Date</th><th>Time</th><th>Dam</th><th>Reading</th><th>Recorded by</th></tr></thead><tbody>
+  {% for row in gauges %}<tr><td>{{ row['Date'] }}</td><td>{{ row['Time'] }}</td><td>{{ row['Dam'] }}</td><td>{{ row['Reading (%)'] }}%</td><td>{{ row['Recorded By'] }}</td></tr>{% else %}<tr><td colspan="5" class="text-center text-muted py-4">No gauge readings in this date range.</td></tr>{% endfor %}</tbody></table></div></section>
+</main>
+<script>
+const intakePoints = {{ intake_points|tojson }};
+const gaugePoints = {{ gauge_points|tojson }};
+function drawLineChart(canvasId, series, maxValue, unit) {
+  const canvas = document.getElementById(canvasId); if (!canvas) return;
+  const box = canvas.getBoundingClientRect(), ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.max(320, box.width) * ratio; canvas.height = Math.max(180, box.height) * ratio;
+  const ctx = canvas.getContext('2d'); ctx.scale(ratio, ratio);
+  const w = canvas.width / ratio, h = canvas.height / ratio, pad = {l:48,r:14,t:16,b:38};
+  const plotW = w-pad.l-pad.r, plotH = h-pad.t-pad.b;
+  ctx.font = '12px Segoe UI, Arial'; ctx.strokeStyle = '#e4ebe6'; ctx.fillStyle = '#6b7a70'; ctx.lineWidth = 1;
+  for (let i=0;i<=4;i++) { const y=pad.t+plotH*i/4; ctx.beginPath();ctx.moveTo(pad.l,y);ctx.lineTo(w-pad.r,y);ctx.stroke();ctx.fillText((maxValue*(1-i/4)).toFixed(maxValue===100?0:1),5,y+4); }
+  const dates = [...new Set(series.flatMap(s=>s.points.map(p=>p.date)))].sort();
+  if (!dates.length) { ctx.fillText('No readings for this date range',pad.l+8,pad.t+plotH/2); return; }
+  const x = date => pad.l + (dates.length===1?plotW/2:dates.indexOf(date)*plotW/(dates.length-1));
+  dates.forEach((d,i)=>{if(i===0||i===dates.length-1||i%Math.ceil(dates.length/6)===0)ctx.fillText(d.slice(5),x(d)-16,h-12);});
+  series.forEach(s=>{ const sorted=s.points.slice().sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time)); ctx.strokeStyle=s.color;ctx.fillStyle=s.color;ctx.lineWidth=2;ctx.beginPath();let started=false;
+    sorted.forEach(p=>{const v=Number(p.value);if(!Number.isFinite(v))return;const px=x(p.date),py=pad.t+plotH-(v/maxValue)*plotH;if(!started){ctx.moveTo(px,py);started=true}else ctx.lineTo(px,py);});if(started)ctx.stroke();
+    sorted.forEach(p=>{const v=Number(p.value);if(!Number.isFinite(v))return;const px=x(p.date),py=pad.t+plotH-(v/maxValue)*plotH;ctx.beginPath();ctx.arc(px,py,3,0,Math.PI*2);ctx.fill();});
+  });
+  let lx=pad.l; series.forEach(s=>{ctx.fillStyle=s.color;ctx.fillRect(lx,pad.t,10,10);ctx.fillStyle='#46574c';ctx.fillText(s.name,lx+15,pad.t+9);lx+=ctx.measureText(s.name).width+34;});
+  ctx.fillStyle='#46574c';ctx.fillText(unit,w-35,pad.t+10);
+}
+drawLineChart('intake-chart',[{name:'Intake',color:'#176b3a',points:intakePoints}],Math.max(10,...intakePoints.map(p=>Number(p.value))),'cusecs');
+drawLineChart('gauge-chart',[
+  {name:'DAM14',color:'#176b3a',points:gaugePoints.filter(p=>p.dam==='DAM14')},
+  {name:'DAM30',color:'#3976b8',points:gaugePoints.filter(p=>p.dam==='DAM30')}
+],100,'%');
+window.addEventListener('resize',()=>{drawLineChart('intake-chart',[{name:'Intake',color:'#176b3a',points:intakePoints}],Math.max(10,...intakePoints.map(p=>Number(p.value))),'cusecs');drawLineChart('gauge-chart',[{name:'DAM14',color:'#176b3a',points:gaugePoints.filter(p=>p.dam==='DAM14')},{name:'DAM30',color:'#3976b8',points:gaugePoints.filter(p=>p.dam==='DAM30')}],100,'%');});
+</script>
+</body>
+</html>

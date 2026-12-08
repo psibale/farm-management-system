@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DCGL Irrigation Operations</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/bootstrap.min.css') }}">
+  <style>
+    :root{--dcgl-green:#176b3a;--dcgl-dark:#124c2c;--page:#f3f6f5;--ink:#23332b}
+    body{background:var(--page);color:var(--ink);font-family:Segoe UI,Arial,sans-serif}
+    .topbar{background:linear-gradient(110deg,var(--dcgl-dark),var(--dcgl-green));color:#fff;padding:22px 26px;border-radius:0 0 18px 18px}
+    .card{border:0;border-radius:15px;box-shadow:0 6px 22px rgba(20,55,35,.08)}
+    .card-header{background:#fff;border-bottom:1px solid #e8efea;font-weight:700;border-radius:15px 15px 0 0!important}
+    .metric{font-size:1.8rem;font-weight:800;color:var(--dcgl-green)}
+    .muted{color:#6b7a70;font-size:.88rem}
+    .table thead th{font-size:.78rem;text-transform:uppercase;letter-spacing:.03em;color:#617166;background:#f7faf8;white-space:nowrap}
+    .table td{vertical-align:middle;font-size:.88rem}
+    .recent-applications-scroll{max-height:360px;overflow-y:auto}
+    .recent-applications-scroll thead th{position:sticky;top:0;z-index:1}
+    .status{font-size:.72rem;font-weight:700;padding:.35rem .6rem;border-radius:50rem}
+    .status-in-progress{background:#d9f1e2;color:#176b3a}.status-suspended{background:#fff0d4;color:#8a5b00}.status-completed{background:#e7edf0;color:#52616a}.status-planned{background:#e5edff;color:#315b9b}
+    .section-note{background:#eef7f1;border-left:4px solid var(--dcgl-green);padding:10px 13px;border-radius:8px;font-size:.88rem}
+    .form-label{font-size:.85rem;font-weight:600}
+    @media(max-width:768px){.topbar{border-radius:0;padding:18px}.table-responsive{font-size:.8rem}}
+  </style>
+</head>
+<body>
+<header class="topbar">
+  <div class="container-fluid d-flex flex-wrap justify-content-between align-items-center gap-3">
+    <div><div class="small text-white-50">DCGL · MAIN ESTATE</div><h2 class="mb-1">💧 Irrigation Operations</h2><div class="text-white-50">Season {{ season }} · Field rounds, daily applications and interruptions</div></div>
+    <div class="d-flex gap-2"><a class="btn btn-light btn-sm" href="{{ url_for('activities.irrigation') }}">Soil Moisture Dashboard</a><a class="btn btn-outline-light btn-sm" href="{{ url_for('water_resources.dashboard') }}">Water Resources Monitoring</a><a class="btn btn-outline-light btn-sm" href="{{ url_for('activities.farm_activities') }}">Activities</a></div>
+  </div>
+</header>
+<main class="container-fluid py-4 px-lg-4">
+  {% with messages = get_flashed_messages(with_categories=true) %}{% for category,message in messages %}<div class="alert alert-{{ category }} alert-dismissible fade show" role="alert">{{ message }}<button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>{% endfor %}{% endwith %}
+  <div class="section-note mb-3"><strong>Important:</strong> Opening a field round automatically records one 100 mm TAM refill event dated on the round's start date. This restores the modeled soil-water store to the field's full TAM capacity; it is not a measurement of physical water volume. Daily applications belong to the operational round and do not create additional TAM events. Only an unexpected stoppage is recorded as an interruption; normal stopping at the end of the day and resuming the next morning is not a fault. No field irrigation is scheduled at night.</div>
+  <div class="card p-3 mb-4"><div class="row g-3 align-items-center"><div class="col-12 col-lg-4"><strong>Daytime main-canal allocation (before 16:00)</strong><div class="muted">Approximate operating allocation supplied by the irrigation team.</div></div><div class="col-6 col-lg-3"><div class="metric">21 <small class="fs-6">cusecs</small></div><div class="muted">Direct-supply fields</div></div><div class="col-6 col-lg-2"><div class="metric">6 <small class="fs-6">cusecs</small></div><div class="muted">Into DAM14</div></div><div class="col-12 col-lg-3"><div class="metric">27 <small class="fs-6">cusecs</small></div><div class="muted">After 16:00 directed to dam filling; no night field irrigation.</div></div></div><hr class="my-3"><div class="muted">DAM14 continues receiving water from the main canal while also transferring water towards DAM30 through Arm 2. The DAM14 transfer is not counted as extra main-canal supply. Actual DAM14 inflow and transfer rates are not assumed in this version.</div></div>
+  <div class="row g-3 mb-4">
+    <div class="col-6 col-xl-3"><div class="card p-3 h-100"><div class="muted">Open rounds</div><div class="metric">{{ active_count }}</div></div></div>
+    <div class="col-6 col-xl-3"><div class="card p-3 h-100"><div class="muted">Suspended rounds</div><div class="metric text-warning">{{ suspended_count }}</div></div></div>
+    <div class="col-6 col-xl-3"><div class="card p-3 h-100"><div class="muted">Completed rounds (all seasons)</div><div class="metric">{{ completed_count }}</div></div></div>
+    <div class="col-6 col-xl-3"><div class="card p-3 h-100"><div class="muted">Normal field flow reference</div><div class="metric">3 <small class="fs-6">cusecs</small></div><div class="muted">Reference only; record measured flow when available.</div></div></div>
+  </div>
+
+  <div class="row g-3 mb-4">
+    <div class="col-12 col-xl-4">
+      <div class="card h-100"><div class="card-header py-3">1. Open a field irrigation round</div><div class="card-body">
+        <form method="POST">
+          <input type="hidden" name="action" value="create_round">
+          <div class="mb-3"><label class="form-label">Field</label><select name="field" id="roundField" class="form-select" required><option value="">Select field</option>{% for field in fields %}<option value="{{ field }}">{{ field }}</option>{% endfor %}</select></div>
+          <div class="mb-2"><label class="form-label">Water source / supply method</label><div id="sourcePreview" class="form-control bg-light">Select a field to view its supply route.</div></div>
+          <div class="mb-3"><label class="form-label">Actual start date</label><input type="date" name="start_date" class="form-control" value="{{ today }}" max="{{ today }}" required></div>
+          <div class="mb-3"><label class="form-label">Remarks (optional)</label><textarea name="remarks" class="form-control" rows="2" placeholder="Initial field condition or operational notes"></textarea></div>
+          <button class="btn btn-success w-100">Open Irrigation Round</button>
+        </form>
+      </div></div>
+    </div>
+    <div class="col-12 col-xl-4">
+      <div class="card h-100"><div class="card-header py-3">2. Record a daily application</div><div class="card-body">
+        <form method="POST">
+          <input type="hidden" name="action" value="add_application">
+          <div class="mb-3"><label class="form-label" for="applicationType">Application type</label><select name="application_type" id="applicationType" class="form-select"><option value="round">Round-based application</option><option value="spot">Spot application (no round)</option></select></div>
+          <div class="mb-3" id="roundApplicationTarget"><label class="form-label" for="applicationRound">Open irrigation round</label><select name="round_id" id="applicationRound" class="form-select" required><option value="">Select round</option>{% for r in active_rounds %}<option value="{{ r['Round ID'] }}">{{ r['Field'] }} · {{ r['Round ID'] }} · {{ r['Status'] }}</option>{% endfor %}</select></div>
+          <div class="mb-3 d-none" id="spotApplicationTarget"><label class="form-label" for="spotApplicationField">Field for spot application</label><select name="spot_field" id="spotApplicationField" class="form-select" disabled><option value="">Select field</option>{% for field in fields %}<option value="{{ field }}">{{ field }}</option>{% endfor %}</select><div class="muted mt-1">Spot applications are operational records only and do not update soil-moisture calculations.</div></div>
+          <div class="mb-3"><label class="form-label">Application date</label><input type="date" name="application_date" class="form-control" value="{{ today }}" max="{{ today }}" required></div>
+          <div class="row g-2"><div class="col-6 mb-3"><label class="form-label">Start time</label><input type="time" name="start_time" class="form-control" min="06:00" max="16:00" required></div><div class="col-6 mb-3"><label class="form-label">Finish time</label><input type="time" name="end_time" class="form-control" min="06:01" max="16:00" required></div></div>
+          <div class="mb-3"><label class="form-label">Measured flow (cusecs) · optional</label><input type="number" name="flow_rate" class="form-control" step="0.01" min="0.01" placeholder="Leave blank if not measured"><div class="muted mt-1">If entered, the system estimates volume from flow × duration. It is not a measured volume.</div></div>
+          <div class="mb-3"><label class="form-label">Remarks</label><input type="text" name="application_remarks" class="form-control" placeholder="Daily progress / field section irrigated"></div>
+          <button class="btn btn-primary w-100">Save Daily Application</button>
+        </form>
+      </div></div>
+    </div>
+    <div class="col-12 col-xl-4">
+      <div class="card h-100"><div class="card-header py-3">3. Record an unexpected interruption</div><div class="card-body">
+        <form method="POST">
+          <input type="hidden" name="action" value="add_interruption">
+          <div class="mb-3"><label class="form-label">Open irrigation round</label><select name="round_id" class="form-select" required><option value="">Select round</option>{% for r in active_rounds %}<option value="{{ r['Round ID'] }}">{{ r['Field'] }} · {{ r['Round ID'] }}</option>{% endfor %}</select></div>
+          <div class="row g-2"><div class="col-7 mb-3"><label class="form-label">Stop date</label><input type="date" name="stop_date" class="form-control" value="{{ today }}" max="{{ today }}" required></div><div class="col-5 mb-3"><label class="form-label">Stop time</label><input type="time" name="stop_time" class="form-control" required></div></div>
+          <div class="mb-3"><label class="form-label">Reason</label><select name="reason" class="form-select" required><option value="">Select reason</option><option>Water shortage</option><option>Canal blockage / damage</option><option>Pump or equipment failure</option><option>Power failure</option><option>Field operational issue</option><option>Other</option></select></div>
+          <div class="row g-2"><div class="col-7 mb-3"><label class="form-label">Resume date (optional)</label><input type="date" name="resume_date" class="form-control" max="{{ today }}"></div><div class="col-5 mb-3"><label class="form-label">Resume time</label><input type="time" name="resume_time" class="form-control"></div></div>
+          <div class="mb-3"><label class="form-label">Remarks</label><input type="text" name="interruption_remarks" class="form-control" placeholder="Explain what happened"></div>
+          <button class="btn btn-warning w-100" {% if not active_rounds %}disabled{% endif %}>Save Interruption</button>
+        </form>
+      </div></div>
+    </div>
+  </div>
+
+  <div class="card mb-4"><div class="card-header py-3">Current irrigation rounds</div><div class="table-responsive"><table class="table table-hover mb-0"><thead><tr><th>Round ID</th><th>Field</th><th>Water route</th><th>Start</th><th>Completion</th><th>Duration</th><th>Status</th><th>Season</th><th>Action</th></tr></thead><tbody>
+    {% for r in active_rounds %}<tr><td class="text-nowrap">{{ r['Round ID'] }}</td><td><strong>{{ r['Field'] }}</strong></td><td>{{ r['Water Source'] }}<div class="muted">{{ r['Supply Method'] }}</div></td><td>{{ r['Start Date'] }}</td><td>{{ r['Completion Date'] or '—' }}</td><td>{{ r['Duration (Days)'] }} day(s)</td><td><span class="status status-{{ r['Status']|lower|replace(' ','-') }}">{{ r['Status'] }}</span></td><td>{{ r['Season'] }}</td><td>{% if r['Status'] in ['In Progress','Suspended','Planned'] %}<form method="POST" class="d-flex gap-1 align-items-center"><input type="hidden" name="action" value="complete_round"><input type="hidden" name="round_id" value="{{ r['Round ID'] }}"><input type="date" name="completion_date" class="form-control form-control-sm" value="{{ today }}" max="{{ today }}" required style="min-width:130px"><button class="btn btn-sm btn-success" onclick="return confirm('Complete this round? Its 100 mm TAM refill was already recorded on the start date.')">Complete</button></form>{% else %}<span class="muted">TAM refill on start: {{ r['Moisture Refill Recorded'] }}</span>{% endif %}</td></tr>
+    {% else %}<tr><td colspan="9" class="text-center text-muted py-4">No active irrigation rounds right now.</td></tr>{% endfor %}
+  </tbody></table></div></div>
+
+  <div class="row g-3">
+    <div class="col-12 col-xl-7"><div class="card h-100"><div class="card-header py-3">Recent daily applications</div><div class="table-responsive recent-applications-scroll"><table class="table table-sm table-hover mb-0"><thead><tr><th>Date</th><th>Field</th><th>Application</th><th>Time</th><th>Hours</th><th>Flow</th><th>Est. m³</th></tr></thead><tbody>{% for a in applications %}<tr><td>{{ a['Application Date'] }}</td><td>{{ a['Field'] }}</td><td>{% if a.get('Application Type') == 'Spot' or not a.get('Round ID') %}<span class="badge bg-info text-dark">Spot</span>{% else %}{{ a['Round ID'] }}{% endif %}</td><td>{{ a['Start Time'] }}–{{ a['End Time'] }}</td><td>{{ a['Duration (Hours)'] }}</td><td>{{ a['Flow Rate (cusecs)'] or '—' }}</td><td>{{ a['Estimated Volume (m3)'] or '—' }}</td></tr>{% else %}<tr><td colspan="7" class="text-center text-muted py-3">No daily applications recorded.</td></tr>{% endfor %}</tbody></table></div></div></div>
+    <div class="col-12 col-xl-5"><div class="card h-100"><div class="card-header py-3">Unexpected interruptions</div><div class="table-responsive"><table class="table table-sm table-hover mb-0"><thead><tr><th>Field</th><th>Stopped</th><th>Reason</th><th>Status / Resume</th></tr></thead><tbody>{% for i in interruptions %}<tr><td>{{ i['Field'] }}</td><td>{{ i['Stop Date'] }} {{ i['Stop Time'] }}</td><td>{{ i['Reason'] }}</td><td>{% if i['Status'] == 'OPEN' %}<span class="badge bg-warning text-dark">OPEN</span><form method="POST" action="{{ url_for('activities.resume_irrigation_interruption', interruption_id=i['Interruption ID']) }}" class="mt-2"><div class="d-flex gap-1"><input type="date" name="resume_date" class="form-control form-control-sm" value="{{ today }}" max="{{ today }}" required><input type="time" name="resume_time" class="form-control form-control-sm" required><button class="btn btn-sm btn-outline-success">Resume</button></div></form>{% else %}<span class="badge bg-success">RESOLVED</span><div class="muted">{{ i['Resume Date'] }} {{ i['Resume Time'] }} · {{ i['Duration (Hours)'] }} h</div>{% endif %}</td></tr>{% else %}<tr><td colspan="4" class="text-center text-muted py-3">No unexpected interruptions recorded.</td></tr>{% endfor %}</tbody></table></div></div></div>
+  </div>
+  <div class="muted mt-4">This first version records field rounds, daily field applications and unexpected interruptions. A separate dam-monitoring stage can later record measured DAM14/DAM30 inflows, transfer flow and dam levels without inventing readings.</div>
+</main>
+<script>
+const network = {{ field_network|tojson }};
+const fieldSelect = document.getElementById('roundField');
+const preview = document.getElementById('sourcePreview');
+function updateSource(){const v=fieldSelect.value;const n=network[v];preview.textContent=n?`${n.source} · ${n.method}`:'Select a field to view its supply route.';}
+fieldSelect.addEventListener('change',updateSource);updateSource();
+const applicationType = document.getElementById('applicationType');
+const roundTarget = document.getElementById('roundApplicationTarget');
+const roundSelect = document.getElementById('applicationRound');
+const spotTarget = document.getElementById('spotApplicationTarget');
+const spotFieldSelect = document.getElementById('spotApplicationField');
+function updateApplicationTarget(){
+  const isSpot = applicationType.value === 'spot';
+  roundTarget.classList.toggle('d-none', isSpot);
+  roundSelect.disabled = isSpot;
+  roundSelect.required = !isSpot;
+  spotTarget.classList.toggle('d-none', !isSpot);
+  spotFieldSelect.disabled = !isSpot;
+  spotFieldSelect.required = isSpot;
+}
+applicationType.addEventListener('change', updateApplicationTarget);
+updateApplicationTarget();
+</script>
+<script src="{{ url_for('static', filename='js/bootstrap.bundle.min.js') }}"></script>
+</body>
+</html>

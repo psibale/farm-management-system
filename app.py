@@ -9,6 +9,7 @@ from modules.activities import (
     activity_bp,
     get_fertilizer_schedule_summary
 )
+from modules.water_resources import water_resources_bp
 from modules.hr import hr_bp
 from modules.user_mgmt import user_bp
 from modules.expense_budget import expense_bp
@@ -620,6 +621,7 @@ app.register_blueprint(agriculture_bp, url_prefix="/agriculture")
 app.register_blueprint(followups_bp)
 app.register_blueprint(farm_activities_bp)
 app.register_blueprint(activity_bp)
+app.register_blueprint(water_resources_bp)
 app.register_blueprint(hr_bp)
 app.register_blueprint(user_bp)
 app.register_blueprint(expense_bp)

@@ -777,28 +777,7 @@ def irrigation():
     )
 
 
-from flask import request, render_template, redirect, url_for, flash
-import pandas as pd
-import os
-
-# Constants
-IRRIGATION_FILE = "data/irrigation_records.xlsx"
 WEATHER_FILE = "data/weather_data.xlsx"
-@activity_bp.route("/irrigation")
-def irrigation_dashboard():
-    irrigation = read_excel_cached(IRRIGATION_FILE)
-    # Strip column names just in case
-    irrigation.columns = irrigation.columns.str.strip()
-
-    # Ensure Field is string
-    fields = irrigation["Field"].dropna().astype(str).unique().tolist()
-
-    return render_template(
-        "agriculture/irrigation.html",
-        fields=fields
-    )
-
-
 
 from flask import jsonify
 
@@ -982,6 +961,480 @@ def api_moisture_summary():
         return jsonify({"fields": [], "error": str(exc)}), 500
 
 
+# ==========================================================
+# IRRIGATION OPERATIONS (ROUND / DAILY APPLICATION / STOP)
+# This is deliberately separate from irrigation_records.xlsx.
+# The existing soil-moisture engine uses one 100 mm TAM refill marker
+# when an operational irrigation round is opened (dated on its start date).
+# ==========================================================
+
+IRRIGATION_OPERATIONS_FILE = "data/irrigation_operations.xlsx"
+IRRIGATION_TAM_REFILL_MM = 100.0
+
+IRRIGATION_FIELD_NETWORK = {
+    # Main canal direct supply - gravity
+    **{f"DG{i:02d}000": {"source": "Main Canal", "method": "Gravity"}
+       for i in range(2, 16)},
+    # Main canal direct supply - pumping
+    "DG01000": {"source": "Main Canal", "method": "Electric pump (shared with DG37000)"},
+    "DG37000": {"source": "Main Canal", "method": "Electric pump (shared with DG01000)"},
+    "DG38000": {"source": "Main Canal", "method": "Diesel pump"},
+    # DAM14 first arm
+    **{f"DG{i:02d}000": {"source": "DAM14 – Arm 1", "method": "Canal / syphon"}
+       for i in (17, 19, 21, 23, 25, 27, 29)},
+    # DAM14 second arm (continues towards DAM30)
+    **{f"DG{i:02d}000": {"source": "DAM14 – Arm 2", "method": "Canal / syphon"}
+       for i in (16, 18, 20, 22, 24, 26, 28, 30)},
+    # DAM30 downstream supply
+    **{f"DG{i:02d}000": {"source": "DAM30", "method": "Canal / syphon"}
+       for i in (31, 32, 33, 34, 35, 36, 39)},
+}
+
+IRRIGATION_OPS_COLUMNS = {
+    "Rounds": [
+        "Round ID", "Field", "Water Source", "Supply Method", "Start Date",
+        "Completion Date", "Status", "Season", "Created By", "Remarks",
+        "Moisture Refill Recorded", "Moisture Refill Date"
+    ],
+    "Applications": [
+        "Application ID", "Application Type", "Round ID", "Field", "Application Date",
+        "Start Time", "End Time", "Duration (Hours)", "Flow Rate (cusecs)",
+        "Estimated Volume (m3)", "Remarks", "Season", "Recorded By"
+    ],
+    "Interruptions": [
+        "Interruption ID", "Round ID", "Field", "Stop Date", "Stop Time",
+        "Resume Date", "Resume Time", "Duration (Hours)", "Reason",
+        "Remarks", "Status", "Recorded By"
+    ]
+}
+
+
+def _irrigation_ops_empty_workbook():
+    return {sheet: pd.DataFrame(columns=columns)
+            for sheet, columns in IRRIGATION_OPS_COLUMNS.items()}
+
+
+def _irrigation_ops_load():
+    """Load the operations workbook, creating its three sheets when absent."""
+    if not os.path.exists(IRRIGATION_OPERATIONS_FILE):
+        return _irrigation_ops_empty_workbook()
+    try:
+        book = pd.read_excel(IRRIGATION_OPERATIONS_FILE, sheet_name=None)
+    except Exception as exc:
+        raise ValueError(f"Could not read irrigation operations workbook: {exc}")
+    for sheet, columns in IRRIGATION_OPS_COLUMNS.items():
+        frame = book.get(sheet, pd.DataFrame())
+        for column in columns:
+            if column not in frame.columns:
+                frame[column] = ""
+        book[sheet] = frame[columns]
+    return book
+
+
+def _irrigation_ops_save(book):
+    """Write all operation sheets through a temporary file to reduce corruption risk."""
+    folder = os.path.dirname(IRRIGATION_OPERATIONS_FILE) or "."
+    os.makedirs(folder, exist_ok=True)
+    temp_path = IRRIGATION_OPERATIONS_FILE + ".tmp.xlsx"
+    with pd.ExcelWriter(temp_path, engine="openpyxl") as writer:
+        for sheet, columns in IRRIGATION_OPS_COLUMNS.items():
+            frame = book.get(sheet, pd.DataFrame(columns=columns)).copy()
+            for column in columns:
+                if column not in frame.columns:
+                    frame[column] = ""
+            frame[columns].to_excel(writer, sheet_name=sheet, index=False)
+    os.replace(temp_path, IRRIGATION_OPERATIONS_FILE)
+
+
+def _irrigation_ops_date(value):
+    parsed = pd.to_datetime(value, errors="coerce")
+    if pd.isna(parsed):
+        return None
+    return parsed.date()
+
+
+def _irrigation_ops_round_index(rounds, round_id):
+    matches = rounds.index[rounds["Round ID"].astype(str) == str(round_id)].tolist()
+    return matches[0] if matches else None
+
+
+def _irrigation_ops_records(frame):
+    """Convert a worksheet to template-safe records with blank cells as empty strings."""
+    clean = frame.copy().astype(object)
+    clean = clean.where(pd.notna(clean), "")
+    return clean.to_dict(orient="records")
+
+
+def _irrigation_ops_duration(start_date, start_time, end_date, end_time):
+    start = pd.to_datetime(f"{start_date} {start_time}", errors="coerce")
+    end = pd.to_datetime(f"{end_date} {end_time}", errors="coerce")
+    if pd.isna(start) or pd.isna(end) or end <= start:
+        return None
+    return round((end - start).total_seconds() / 3600, 2)
+
+
+def _irrigation_ops_user_required():
+    return "username" in session
+
+
+@activity_bp.route("/agriculture/irrigation-operations", methods=["GET", "POST"])
+def irrigation_operations():
+    if not _irrigation_ops_user_required():
+        return redirect(url_for("login"))
+
+    from modules.season import get_active_season
+    from datetime import date
+    season = str(get_active_season() or "").strip()
+    book = _irrigation_ops_load()
+
+    if request.method == "POST":
+        action = request.form.get("action", "").strip()
+        try:
+            if action == "create_round":
+                field = request.form.get("field", "").strip().upper()
+                start_date = _irrigation_ops_date(request.form.get("start_date"))
+                remarks = request.form.get("remarks", "").strip()
+                if field not in IRRIGATION_FIELD_NETWORK:
+                    raise ValueError("Please select one of the 39 registered DG irrigation fields.")
+                if not start_date:
+                    raise ValueError("A valid irrigation start date is required.")
+                if start_date > date.today():
+                    raise ValueError("A round cannot start in the future. Use the planned date only when the work actually begins.")
+                active = book["Rounds"]
+                active_mask = (
+                    active["Field"].astype(str).str.upper().eq(field)
+                    & active["Status"].astype(str).isin(["Planned", "In Progress", "Suspended"])
+                ) if not active.empty else pd.Series(dtype=bool)
+                if not active.empty and active_mask.any():
+                    raise ValueError(f"{field} already has an open irrigation round. Complete or close that round first.")
+                network = IRRIGATION_FIELD_NETWORK[field]
+                round_id = "IRR-" + pd.Timestamp.now().strftime("%Y%m%d-%H%M%S") + "-" + __import__("uuid").uuid4().hex[:4].upper()
+                row = {
+                    "Round ID": round_id, "Field": field,
+                    "Water Source": network["source"], "Supply Method": network["method"],
+                    "Start Date": start_date.isoformat(), "Completion Date": "",
+                    "Status": "In Progress", "Season": season,
+                    "Created By": str(session.get("username", "")), "Remarks": remarks,
+                    "Moisture Refill Recorded": "No", "Moisture Refill Date": ""
+                }
+
+                # Opening a round creates exactly one soil-moisture TAM refill
+                # event. The event is dated on the actual round start date.
+                irrigation_path = IRRIGATION_FILE
+                os.makedirs(os.path.dirname(irrigation_path) or ".", exist_ok=True)
+                if os.path.exists(irrigation_path):
+                    irrigation_df = pd.read_excel(irrigation_path)
+                    irrigation_df.columns = irrigation_df.columns.astype(str).str.strip()
+                else:
+                    irrigation_df = pd.DataFrame(
+                        columns=["Date", "Field", "Irrigation Applied", "Soil Moisture Balance (mm)", "Season"]
+                    )
+                if "Operations Round ID" not in irrigation_df.columns:
+                    irrigation_df["Operations Round ID"] = ""
+
+                already_recorded = irrigation_df["Operations Round ID"].astype(str).eq(round_id).any()
+                event_added = False
+                if not already_recorded:
+                    refill = {column: "" for column in irrigation_df.columns}
+                    refill.update({
+                        "Date": start_date,
+                        "Field": field,
+                        "Irrigation Applied": IRRIGATION_TAM_REFILL_MM,
+                        "Season": season,
+                        "Operations Round ID": round_id
+                    })
+                    irrigation_df = pd.concat([irrigation_df, pd.DataFrame([refill])], ignore_index=True)
+                    irrigation_df.to_excel(irrigation_path, index=False)
+                    event_added = True
+
+                row["Moisture Refill Recorded"] = "Yes"
+                row["Moisture Refill Date"] = start_date.isoformat()
+                book["Rounds"] = pd.concat([book["Rounds"], pd.DataFrame([row])], ignore_index=True)
+                try:
+                    _irrigation_ops_save(book)
+                except Exception:
+                    # Avoid leaving an orphan TAM event if the operational round
+                    # could not be saved. Historical events are never touched.
+                    if event_added:
+                        try:
+                            rollback_df = pd.read_excel(irrigation_path)
+                            rollback_df.columns = rollback_df.columns.astype(str).str.strip()
+                            rollback_df = rollback_df[
+                                rollback_df["Operations Round ID"].astype(str) != round_id
+                            ]
+                            rollback_df.to_excel(irrigation_path, index=False)
+                        except Exception as rollback_error:
+                            print("Could not roll back unmatched TAM event:", rollback_error)
+                    raise
+
+                if event_added:
+                    try:
+                        upload_excel_to_drive(irrigation_path)
+                    except Exception as sync_err:
+                        print("Google Drive irrigation sync failed:", sync_err)
+
+                try:
+                    from modules.gis import recalculate_field_stress_levels
+                    recalculate_field_stress_levels()
+                    flash(
+                        f"Irrigation round {round_id} opened for {field}. "
+                        f"One {IRRIGATION_TAM_REFILL_MM:.0f} mm TAM refill was recorded on {start_date.isoformat()}.",
+                        "success"
+                    )
+                except Exception as stress_error:
+                    flash(
+                        f"Round {round_id} opened and its TAM refill was recorded, "
+                        f"but stress refresh failed: {stress_error}",
+                        "warning"
+                    )
+
+            elif action == "add_application":
+                application_type = request.form.get("application_type", "round").strip().lower()
+                if application_type not in {"round", "spot"}:
+                    raise ValueError("Select a round-based or spot application.")
+
+                round_row = None
+                if application_type == "round":
+                    round_id = request.form.get("round_id", "").strip()
+                    idx = _irrigation_ops_round_index(book["Rounds"], round_id)
+                    if idx is None:
+                        raise ValueError("The selected irrigation round could not be found.")
+                    round_row = book["Rounds"].loc[idx]
+                    if str(round_row["Status"]) not in ["Planned", "In Progress", "Suspended"]:
+                        raise ValueError("Daily applications can only be linked to an open irrigation round.")
+                    open_interruptions = book["Interruptions"][
+                        (book["Interruptions"]["Round ID"].astype(str) == round_id)
+                        & (book["Interruptions"]["Status"].astype(str).str.upper() == "OPEN")
+                    ] if not book["Interruptions"].empty else pd.DataFrame()
+                    if not open_interruptions.empty:
+                        raise ValueError("Resolve the open interruption before recording another application.")
+                    field = str(round_row["Field"])
+                    application_season = str(round_row["Season"])
+                else:
+                    round_id = ""
+                    field = request.form.get("spot_field", "").strip().upper()
+                    if field not in IRRIGATION_FIELD_NETWORK:
+                        raise ValueError("Select a registered field for the spot application.")
+                    application_season = season
+
+                app_date = _irrigation_ops_date(request.form.get("application_date"))
+                start_time = request.form.get("start_time", "").strip()
+                end_time = request.form.get("end_time", "").strip()
+                if not app_date or not start_time or not end_time:
+                    raise ValueError("Application date, start time and end time are required.")
+                if round_row is not None:
+                    round_start = _irrigation_ops_date(round_row["Start Date"])
+                    if round_start and app_date < round_start:
+                        raise ValueError("The application date cannot be before the round start date.")
+                if app_date > date.today():
+                    raise ValueError("An application cannot be recorded for a future date.")
+                if start_time < "06:00" or end_time > "16:00":
+                    raise ValueError("Field irrigation is recorded during the daytime window (06:00–16:00). Night-time dam filling is not field irrigation.")
+                duration = _irrigation_ops_duration(app_date, start_time, app_date, end_time)
+                if duration is None:
+                    raise ValueError("End time must be later than start time on the same day.")
+                flow_raw = request.form.get("flow_rate", "").strip()
+                flow = float(flow_raw) if flow_raw else None
+                if flow is not None and flow <= 0:
+                    raise ValueError("Flow rate must be greater than zero, or left blank if it was not measured.")
+                # Volume remains an estimate from flow and duration, never a TAM or soil-moisture update.
+                volume = round(flow * 0.028316846592 * 3600 * duration, 2) if flow is not None else ""
+                app_id = "APP-" + __import__("uuid").uuid4().hex[:10].upper()
+                app_row = {
+                    "Application ID": app_id,
+                    "Application Type": "Spot" if application_type == "spot" else "Round",
+                    "Round ID": round_id,
+                    "Field": field, "Application Date": app_date.isoformat(),
+                    "Start Time": start_time, "End Time": end_time,
+                    "Duration (Hours)": duration, "Flow Rate (cusecs)": flow if flow is not None else "",
+                    "Estimated Volume (m3)": volume, "Remarks": request.form.get("application_remarks", "").strip(),
+                    "Season": application_season, "Recorded By": str(session.get("username", ""))
+                }
+                book["Applications"] = pd.concat([book["Applications"], pd.DataFrame([app_row])], ignore_index=True)
+                if round_row is not None:
+                    book["Rounds"].loc[idx, "Status"] = "In Progress"
+                _irrigation_ops_save(book)
+                if application_type == "spot":
+                    flash(f"Spot application saved for {field} ({duration:.2f} hours). It was not linked to a round and did not change soil-moisture calculations.", "success")
+                else:
+                    flash(f"Daily irrigation application saved for {field} ({duration:.2f} hours).", "success")
+
+            elif action == "add_interruption":
+                round_id = request.form.get("round_id", "").strip()
+                idx = _irrigation_ops_round_index(book["Rounds"], round_id)
+                if idx is None:
+                    raise ValueError("The selected irrigation round could not be found.")
+                round_row = book["Rounds"].loc[idx]
+                if str(round_row["Status"]) == "Completed":
+                    raise ValueError("A completed round cannot receive a new interruption.")
+                stop_date = _irrigation_ops_date(request.form.get("stop_date"))
+                stop_time = request.form.get("stop_time", "").strip()
+                resume_date = _irrigation_ops_date(request.form.get("resume_date"))
+                resume_time = request.form.get("resume_time", "").strip()
+                reason = request.form.get("reason", "").strip()
+                if not stop_date or not stop_time or not reason:
+                    raise ValueError("Stop date, stop time and interruption reason are required.")
+                round_start = _irrigation_ops_date(round_row["Start Date"])
+                if round_start and stop_date < round_start:
+                    raise ValueError("Interruption date cannot be before the round start date.")
+                if stop_date > date.today() or (resume_date and resume_date > date.today()):
+                    raise ValueError("Interruption and resume dates cannot be in the future.")
+                if resume_date and not resume_time:
+                    raise ValueError("Enter a resume time or leave both resume fields blank for an unresolved interruption.")
+                if resume_time and not resume_date:
+                    raise ValueError("Enter a resume date or leave both resume fields blank for an unresolved interruption.")
+                duration = ""
+                status = "OPEN"
+                if resume_date and resume_time:
+                    duration = _irrigation_ops_duration(stop_date, stop_time, resume_date, resume_time)
+                    if duration is None:
+                        raise ValueError("Resume date and time must be later than the stoppage date and time.")
+                    status = "RESOLVED"
+                interruption_id = "INT-" + __import__("uuid").uuid4().hex[:10].upper()
+                row = {
+                    "Interruption ID": interruption_id, "Round ID": round_id,
+                    "Field": str(round_row["Field"]), "Stop Date": stop_date.isoformat(),
+                    "Stop Time": stop_time, "Resume Date": resume_date.isoformat() if resume_date else "",
+                    "Resume Time": resume_time, "Duration (Hours)": duration,
+                    "Reason": reason, "Remarks": request.form.get("interruption_remarks", "").strip(),
+                    "Status": status, "Recorded By": str(session.get("username", ""))
+                }
+                book["Interruptions"] = pd.concat([book["Interruptions"], pd.DataFrame([row])], ignore_index=True)
+                if status == "OPEN":
+                    book["Rounds"].loc[idx, "Status"] = "Suspended"
+                _irrigation_ops_save(book)
+                flash("Unexpected interruption recorded. Normal end-of-day stopping is not recorded as a fault.", "success")
+
+            elif action == "complete_round":
+                round_id = request.form.get("round_id", "").strip()
+                completion_date = _irrigation_ops_date(request.form.get("completion_date"))
+                idx = _irrigation_ops_round_index(book["Rounds"], round_id)
+                if idx is None:
+                    raise ValueError("The selected irrigation round could not be found.")
+                round_row = book["Rounds"].loc[idx]
+                if str(round_row["Status"]) == "Completed":
+                    raise ValueError("This round is already completed.")
+                if not completion_date:
+                    raise ValueError("A valid completion date is required.")
+                round_start = _irrigation_ops_date(round_row["Start Date"])
+                if round_start and completion_date < round_start:
+                    raise ValueError("Completion date cannot be before the round start date.")
+                if completion_date > date.today():
+                    raise ValueError("Completion date cannot be in the future.")
+                apps = book["Applications"]
+                if apps.empty or not (apps["Round ID"].astype(str) == round_id).any():
+                    raise ValueError("Record at least one daily application before completing the round.")
+                interruptions = book["Interruptions"]
+                open_interruptions = interruptions[
+                    (interruptions["Round ID"].astype(str) == round_id)
+                    & (interruptions["Status"].astype(str).str.upper() == "OPEN")
+                ] if not interruptions.empty else pd.DataFrame()
+                if not open_interruptions.empty:
+                    raise ValueError("Resolve all open interruptions before completing this round.")
+                latest_application = pd.to_datetime(
+                    apps.loc[apps["Round ID"].astype(str) == round_id, "Application Date"],
+                    errors="coerce"
+                ).max()
+                if pd.notna(latest_application) and completion_date < latest_application.date():
+                    raise ValueError("Completion date cannot be before the latest daily application.")
+
+                # The TAM refill was recorded once when this round was opened.
+                # Completing a round only records its operational finish date.
+                book["Rounds"].loc[idx, "Completion Date"] = completion_date.isoformat()
+                book["Rounds"].loc[idx, "Status"] = "Completed"
+                _irrigation_ops_save(book)
+                flash(
+                    f"Round {round_id} completed for {round_row['Field']}. "
+                    "The TAM refill remains linked to the round start date.",
+                    "success"
+                )
+
+            else:
+                raise ValueError("Unknown irrigation operations action.")
+
+        except Exception as exc:
+            flash(str(exc), "danger")
+        return redirect(url_for("activities.irrigation_operations"))
+
+    book = _irrigation_ops_load()
+    rounds = book["Rounds"].copy()
+    applications = book["Applications"].copy()
+    interruptions = book["Interruptions"].copy()
+    if not rounds.empty:
+        rounds = rounds.sort_values("Start Date", ascending=False, kind="stable")
+        from datetime import date as _date
+        def _round_days(row):
+            started = _irrigation_ops_date(row.get("Start Date"))
+            ended = _irrigation_ops_date(row.get("Completion Date")) or _date.today()
+            return max(1, (ended - started).days + 1) if started else ""
+        rounds["Duration (Days)"] = rounds.apply(_round_days, axis=1)
+    if not applications.empty:
+        applications = applications.sort_values("Application Date", ascending=False, kind="stable")
+    if not interruptions.empty:
+        interruptions = interruptions.sort_values("Stop Date", ascending=False, kind="stable")
+    active_rounds = rounds[rounds["Status"].astype(str).isin(["Planned", "In Progress", "Suspended"])] if not rounds.empty else rounds
+    return render_template(
+        "agriculture/irrigation_operations.html",
+        fields=sorted(IRRIGATION_FIELD_NETWORK, key=_irrigation_field_sort_key),
+        field_network=IRRIGATION_FIELD_NETWORK,
+        rounds=_irrigation_ops_records(rounds),
+        active_rounds=_irrigation_ops_records(active_rounds),
+        applications=_irrigation_ops_records(applications.head(100)),
+        interruptions=_irrigation_ops_records(interruptions.head(100)),
+        season=season,
+        today=date.today().isoformat(),
+        active_count=len(active_rounds),
+        suspended_count=int((rounds["Status"].astype(str) == "Suspended").sum()) if not rounds.empty else 0,
+        completed_count=int((rounds["Status"].astype(str) == "Completed").sum()) if not rounds.empty else 0
+    )
+
+
+@activity_bp.route("/agriculture/irrigation-operations/interruption/<interruption_id>/resume", methods=["POST"])
+def resume_irrigation_interruption(interruption_id):
+    if not _irrigation_ops_user_required():
+        return redirect(url_for("login"))
+    try:
+        book = _irrigation_ops_load()
+        interruptions = book["Interruptions"]
+        matches = interruptions.index[interruptions["Interruption ID"].astype(str) == str(interruption_id)].tolist()
+        if not matches:
+            raise ValueError("Interruption record was not found.")
+        idx = matches[0]
+        if str(interruptions.loc[idx, "Status"]).upper() != "OPEN":
+            raise ValueError("This interruption has already been resolved.")
+        resume_date = _irrigation_ops_date(request.form.get("resume_date"))
+        resume_time = request.form.get("resume_time", "").strip()
+        if not resume_date or not resume_time:
+            raise ValueError("Enter both the resume date and time.")
+        from datetime import date
+        if resume_date > date.today():
+            raise ValueError("Resume date cannot be in the future.")
+        duration = _irrigation_ops_duration(
+            interruptions.loc[idx, "Stop Date"], interruptions.loc[idx, "Stop Time"],
+            resume_date, resume_time
+        )
+        if duration is None:
+            raise ValueError("Resume date and time must be later than the recorded stoppage.")
+        interruptions.loc[idx, "Resume Date"] = resume_date.isoformat()
+        interruptions.loc[idx, "Resume Time"] = resume_time
+        interruptions.loc[idx, "Duration (Hours)"] = duration
+        interruptions.loc[idx, "Status"] = "RESOLVED"
+        round_id = str(interruptions.loc[idx, "Round ID"])
+        round_idx = _irrigation_ops_round_index(book["Rounds"], round_id)
+        if round_idx is not None:
+            still_open = interruptions[
+                (interruptions["Round ID"].astype(str) == round_id)
+                & (interruptions["Status"].astype(str).str.upper() == "OPEN")
+            ]
+            if still_open.empty and str(book["Rounds"].loc[round_idx, "Status"]) == "Suspended":
+                book["Rounds"].loc[round_idx, "Status"] = "In Progress"
+        _irrigation_ops_save(book)
+        flash("Interruption resolved. The irrigation round is ready to continue.", "success")
+    except Exception as exc:
+        flash(str(exc), "danger")
+    return redirect(url_for("activities.irrigation_operations"))
+
+
 
 @activity_bp.route('/agriculture/irrigation-report')
 def irrigation_report():
@@ -989,14 +1442,18 @@ def irrigation_report():
     from flask import request, render_template, flash
 
     IRRIGATION_FILE = "data/irrigation_records.xlsx"
+    OPERATIONS_FILE = IRRIGATION_OPERATIONS_FILE
     records = []
+    spot_applications = []
+    rounds = []
     fields = []
     seasons = []
     total_mm = 0
     field_count = 0
+    round_count = 0
     selected_field = request.args.get('field', '')
-    # Use the configured active season on a first visit. An explicitly empty
-    # season query still means the user selected "All Seasons".
+    selected_date_from = request.args.get('date_from', '').strip()
+    selected_date_to = request.args.get('date_to', '').strip()
     from modules.season import get_active_season
     active_season = str(get_active_season() or '').strip()
     selected_season = (
@@ -1004,44 +1461,162 @@ def irrigation_report():
         if 'season' in request.args
         else active_season
     )
-    if active_season:
-        seasons.append(active_season)
 
+    event_df = pd.DataFrame()
+    round_df = pd.DataFrame()
+    application_df = pd.DataFrame()
+    applications_by_round = {}
+    typical_interval_days = None
     try:
-        df = read_excel_cached(IRRIGATION_FILE)
-        df.columns = df.columns.astype(str).str.strip()
+        if os.path.exists(IRRIGATION_FILE):
+            event_df = pd.read_excel(IRRIGATION_FILE)
+            event_df.columns = event_df.columns.astype(str).str.strip()
+        if os.path.exists(OPERATIONS_FILE):
+            sheets = pd.read_excel(OPERATIONS_FILE, sheet_name=None)
+            round_df = sheets.get("Rounds", pd.DataFrame()).copy()
+            round_df.columns = round_df.columns.astype(str).str.strip()
+            application_df = sheets.get("Applications", pd.DataFrame()).copy()
+            application_df.columns = application_df.columns.astype(str).str.strip()
 
-        # Extract filter options
-        fields = sorted(df['Field'].dropna().astype(str).unique()) if 'Field' in df.columns else []
-        seasons = sorted(df['Season'].dropna().astype(str).unique(), reverse=True) if 'Season' in df.columns else []
+        # Compute same-field, same-season gaps before filtering so a date range
+        # does not hide the previous round used for comparison.
+        if not round_df.empty and "Field" in round_df.columns and "Start Date" in round_df.columns:
+            round_df["_report_start_date"] = pd.to_datetime(round_df["Start Date"], errors="coerce")
+            round_df["_report_field"] = round_df["Field"].fillna("").astype(str)
+            round_df["_report_season"] = round_df["Season"].fillna("").astype(str) if "Season" in round_df.columns else ""
+            chronological = round_df.sort_values("_report_start_date", kind="stable")
+            chronological["Days Since Previous Round"] = chronological.groupby(
+                ["_report_field", "_report_season"], sort=False
+            )["_report_start_date"].diff().dt.days
+            round_df["Days Since Previous Round"] = chronological["Days Since Previous Round"].reindex(round_df.index)
+            round_df = round_df.drop(columns=["_report_start_date", "_report_field", "_report_season"])
+
+        # Build filter choices from both sources so new rounds appear even if
+        # there are no legacy TAM events for a particular field or season.
+        field_values = []
+        season_values = []
+        for frame in (event_df, round_df):
+            if "Field" in frame.columns:
+                field_values.extend(frame["Field"].dropna().astype(str).tolist())
+            if "Season" in frame.columns:
+                season_values.extend(frame["Season"].dropna().astype(str).tolist())
+        fields = sorted(set(field_values))
+        seasons = sorted(set(season_values), reverse=True)
         if active_season and active_season not in seasons:
             seasons.insert(0, active_season)
 
-        # Apply filters
-        if selected_field:
-            df = df[df['Field'].astype(str) == selected_field]
-        if selected_season and 'Season' in df.columns:
-            df = df[df['Season'] == selected_season]
+        def apply_report_filters(frame, date_column):
+            filtered = frame.copy()
+            if selected_field and "Field" in filtered.columns:
+                filtered = filtered[filtered["Field"].astype(str) == selected_field]
+            if selected_season and "Season" in filtered.columns:
+                filtered = filtered[filtered["Season"].astype(str) == selected_season]
+            if date_column in filtered.columns and (selected_date_from or selected_date_to):
+                dates = pd.to_datetime(filtered[date_column], errors="coerce").dt.normalize()
+                mask = pd.Series(True, index=filtered.index)
+                if selected_date_from:
+                    start_date = pd.to_datetime(selected_date_from, errors="coerce")
+                    if pd.notna(start_date):
+                        mask &= dates >= start_date.normalize()
+                if selected_date_to:
+                    end_date = pd.to_datetime(selected_date_to, errors="coerce")
+                    if pd.notna(end_date):
+                        mask &= dates <= end_date.normalize()
+                filtered = filtered.loc[mask]
+            return filtered
 
-        # Convert records to dictionaries for Jinja2
-        records = df.to_dict(orient='records')
-        if 'Irrigation Applied' in df.columns:
-            total_mm = pd.to_numeric(df['Irrigation Applied'], errors='coerce').fillna(0).sum()
-        if 'Field' in df.columns:
-            field_count = df['Field'].dropna().astype(str).nunique()
+        filtered_events = apply_report_filters(event_df, "Date")
+        filtered_rounds = apply_report_filters(round_df, "Start Date")
+        filtered_applications = apply_report_filters(application_df, "Application Date")
+        if not filtered_applications.empty:
+            if "Round ID" in filtered_applications.columns:
+                no_round = filtered_applications["Round ID"].fillna("").astype(str).str.strip().eq("")
+            else:
+                no_round = pd.Series(True, index=filtered_applications.index)
+            if "Application Type" in filtered_applications.columns:
+                is_spot = filtered_applications["Application Type"].astype(str).str.strip().str.lower().eq("spot")
+                filtered_applications = filtered_applications[no_round | is_spot]
+            else:
+                filtered_applications = filtered_applications[no_round]
+            if "Application Date" in filtered_applications.columns:
+                filtered_applications["Application Date"] = filtered_applications["Application Date"].apply(
+                    lambda value: value.strftime("%Y-%m-%d")
+                    if hasattr(value, "strftime") and pd.notna(value)
+                    else ("" if pd.isna(value) else str(value))
+                )
+            spot_applications = filtered_applications.where(pd.notna(filtered_applications), "").to_dict(orient="records")
+        else:
+            spot_applications = []
 
-    except FileNotFoundError:
-        flash("Irrigation data file not found.", "danger")
+        # The 100 mm figure is a soil-water TAM refill marker, not measured
+        # physical irrigation volume. Keep the legacy event history visible.
+        visible_events = filtered_events.drop(columns=["Operations Round ID"], errors="ignore")
+        if not visible_events.empty:
+            records = visible_events.where(pd.notna(visible_events), "").to_dict(orient="records")
+        if "Irrigation Applied" in filtered_events.columns:
+            total_mm = pd.to_numeric(
+                filtered_events["Irrigation Applied"], errors="coerce"
+            ).fillna(0).sum()
+        if not filtered_rounds.empty:
+            field_count = filtered_rounds["Field"].dropna().astype(str).nunique()
+        elif "Field" in filtered_events.columns:
+            field_count = filtered_events["Field"].dropna().astype(str).nunique()
+
+        if not filtered_rounds.empty:
+            interval_values = pd.to_numeric(
+                filtered_rounds.get("Days Since Previous Round", pd.Series(dtype=float)),
+                errors="coerce"
+            ).dropna()
+            if not interval_values.empty:
+                typical_interval_days = round(float(interval_values.median()), 1)
+
+            if "Start Date" in filtered_rounds.columns:
+                filtered_rounds = filtered_rounds.sort_values(
+                    "Start Date", ascending=False, kind="stable"
+                )
+            clean_rounds = filtered_rounds.copy()
+            for col in ("Start Date", "Completion Date", "Moisture Refill Date"):
+                if col in clean_rounds.columns:
+                    clean_rounds[col] = clean_rounds[col].apply(
+                        lambda value: value.strftime("%Y-%m-%d")
+                        if hasattr(value, "strftime") and pd.notna(value)
+                        else ("" if pd.isna(value) else str(value))
+                    )
+            clean_rounds = clean_rounds.where(pd.notna(clean_rounds), "")
+            rounds = clean_rounds.to_dict(orient="records")
+            visible_round_ids = {str(row.get("Round ID", "")) for row in rounds}
+            if not application_df.empty and "Round ID" in application_df.columns:
+                visible_applications = application_df[
+                    application_df["Round ID"].astype(str).isin(visible_round_ids)
+                ].copy()
+                if "Application Date" in visible_applications.columns:
+                    visible_applications["Application Date"] = visible_applications["Application Date"].apply(
+                        lambda value: value.strftime("%Y-%m-%d")
+                        if hasattr(value, "strftime") and pd.notna(value)
+                        else ("" if pd.isna(value) else str(value))
+                    )
+                visible_applications = visible_applications.where(pd.notna(visible_applications), "")
+                for application in visible_applications.to_dict(orient="records"):
+                    applications_by_round.setdefault(str(application.get("Round ID", "")), []).append(application)
+        round_count = len(rounds)
+
     except Exception as e:
         flash(f"Error loading irrigation report: {e}", "danger")
 
     return render_template(
         'agriculture/irrigation_report.html',
         records=records,
+        rounds=rounds,
+        applications_by_round=applications_by_round,
+        spot_applications=spot_applications,
+        round_count=round_count,
+        typical_interval_days=typical_interval_days,
         fields=fields,
         seasons=seasons,
         field=selected_field,
         season=selected_season,
+        date_from=selected_date_from,
+        date_to=selected_date_to,
         active_season=active_season,
         total_mm=total_mm,
         field_count=field_count
@@ -1096,6 +1671,7 @@ def pest_disease_report():
     selected_field = None
     all_fields = []
     records = []
+    spot_applications = []
     chart_data = None
 
     try:
@@ -11383,6 +11959,7 @@ def _get_processed_fertilizer_schedule_uncached(season):
     """
 
     records = []
+    spot_applications = []
 
     # ======================================================
     # CHECK PROGRAMME FILE

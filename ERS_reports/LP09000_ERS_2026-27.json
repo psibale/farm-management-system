@@ -1,0 +1,66 @@
+{
+  "season": "2026/27",
+  "main_field": "LP09000",
+  "ers_values": {
+    "LP09001": "0",
+    "LP09004": "0",
+    "LP09005": "0"
+  },
+  "report": [
+    {
+      "AvgWeight": "5.76",
+      "Bundles": "13",
+      "ERS": "0.00",
+      "Field": "LP09001",
+      "Grower": "Alice Florence Custom",
+      "Hectares": "2.166",
+      "TCH": "34.55",
+      "TSH": "0.00",
+      "TonsSugar": "0.000",
+      "Yield": "74.84"
+    },
+    {
+      "AvgWeight": "6.59",
+      "Bundles": "12",
+      "ERS": "0.00",
+      "Field": "LP09004",
+      "Grower": "James kamphambale",
+      "Hectares": "2.416",
+      "TCH": "32.72",
+      "TSH": "0.00",
+      "TonsSugar": "0.000",
+      "Yield": "79.06"
+    },
+    {
+      "AvgWeight": "5.55",
+      "Bundles": "19",
+      "ERS": "0.00",
+      "Field": "LP09005",
+      "Grower": "Emmanuel bland Banda",
+      "Hectares": "2.863",
+      "TCH": "36.83",
+      "TSH": "0.00",
+      "TonsSugar": "0.000",
+      "Yield": "105.44"
+    },
+    {
+      "AvgWeight": "5.89",
+      "Bundles": "44",
+      "ERS": "0.00",
+      "Field": "",
+      "Grower": "TOTAL",
+      "Hectares": "7.445",
+      "TCH": "34.83",
+      "TSH": "0.00",
+      "TonsSugar": "0.000",
+      "Yield": "259.34"
+    }
+  ],
+  "seedcane_summary": {
+    "area_cut_ha": 0.0,
+    "actual_tons": 0.0,
+    "cutting_records": 0,
+    "fields": []
+  },
+  "seedcane_report": []
+}

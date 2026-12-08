@@ -1,0 +1,118 @@
+{
+  "season": "2026/27",
+  "main_field": "DG23000",
+  "ers_values": {
+    "DG23001": "0",
+    "DG23002": "0",
+    "DG23003": "0",
+    "DG23004": "0",
+    "DG23005": "0",
+    "DG23006": "0",
+    "DG23007": "0"
+  },
+  "report": [
+    {
+      "AvgWeight": "6.13",
+      "Bundles": "26",
+      "ERS": "0.00",
+      "Field": "DG23001",
+      "Grower": "TRUST",
+      "Hectares": "3.038",
+      "TCH": "52.48",
+      "TSH": "0.00",
+      "TonsSugar": "0.000",
+      "Yield": "159.42"
+    },
+    {
+      "AvgWeight": "7.19",
+      "Bundles": "24",
+      "ERS": "0.00",
+      "Field": "DG23002",
+      "Grower": "TRUST",
+      "Hectares": "3.025",
+      "TCH": "57.08",
+      "TSH": "0.00",
+      "TonsSugar": "0.000",
+      "Yield": "172.66"
+    },
+    {
+      "AvgWeight": "6.84",
+      "Bundles": "27",
+      "ERS": "0.00",
+      "Field": "DG23003",
+      "Grower": "TRUST",
+      "Hectares": "3.030",
+      "TCH": "60.93",
+      "TSH": "0.00",
+      "TonsSugar": "0.000",
+      "Yield": "184.63"
+    },
+    {
+      "AvgWeight": "6.13",
+      "Bundles": "23",
+      "ERS": "0.00",
+      "Field": "DG23004",
+      "Grower": "TRUST",
+      "Hectares": "3.030",
+      "TCH": "46.56",
+      "TSH": "0.00",
+      "TonsSugar": "0.000",
+      "Yield": "141.09"
+    },
+    {
+      "AvgWeight": "5.28",
+      "Bundles": "21",
+      "ERS": "0.00",
+      "Field": "DG23005",
+      "Grower": "TRUST",
+      "Hectares": "3.005",
+      "TCH": "36.93",
+      "TSH": "0.00",
+      "TonsSugar": "0.000",
+      "Yield": "110.96"
+    },
+    {
+      "AvgWeight": "4.75",
+      "Bundles": "21",
+      "ERS": "0.00",
+      "Field": "DG23006",
+      "Grower": "TRUST",
+      "Hectares": "3.011",
+      "TCH": "33.13",
+      "TSH": "0.00",
+      "TonsSugar": "0.000",
+      "Yield": "99.74"
+    },
+    {
+      "AvgWeight": "3.85",
+      "Bundles": "7",
+      "ERS": "0.00",
+      "Field": "DG23007",
+      "Grower": "TRUST",
+      "Hectares": "1.011",
+      "TCH": "26.69",
+      "TSH": "0.00",
+      "TonsSugar": "0.000",
+      "Yield": "26.98"
+    },
+    {
+      "AvgWeight": "6.01",
+      "Bundles": "149",
+      "ERS": "0.00",
+      "Field": "",
+      "Grower": "TOTAL",
+      "Hectares": "19.150",
+      "TCH": "46.76",
+      "TSH": "0.00",
+      "TonsSugar": "0.000",
+      "Yield": "895.48"
+    }
+  ],
+  "seedcane_summary": {
+    "area_cut_ha": 0.0,
+    "actual_tons": 0.0,
+    "cutting_records": 0,
+    "fields": []
+  },
+  "seedcane_report": []
+}

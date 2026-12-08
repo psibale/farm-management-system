@@ -25,12 +25,12 @@
         .filter-panel { padding: 20px; margin-bottom: 20px; }
         .panel-title { margin: 0 0 16px; font-size: 16px; font-weight: 700; }
         .form-label { color: #46564f; font-size: 13px; font-weight: 700; }
-        .form-select { min-height: 44px; border-color: #d8e2db; }
-        .form-select:focus { border-color: #79b98b; box-shadow: 0 0 0 .2rem rgba(22, 101, 52, .12); }
+        .form-select, .form-control { min-height: 44px; border-color: #d8e2db; }
+        .form-select:focus, .form-control:focus { border-color: #79b98b; box-shadow: 0 0 0 .2rem rgba(22, 101, 52, .12); }
         .btn-filter { min-height: 44px; background: var(--green); border-color: var(--green); font-weight: 700; }
         .btn-filter:hover { background: var(--green-dark); border-color: var(--green-dark); }
         .btn-reset { min-height: 44px; color: #46564f; border-color: #d8e2db; font-weight: 700; }
-        .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 20px; }
+        .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 20px; }
         .stat-card { padding: 18px 20px; }
         .stat-label { color: var(--muted); font-size: 13px; font-weight: 600; }
         .stat-value { margin-top: 7px; font-size: 27px; font-weight: 750; letter-spacing: -.03em; }
@@ -43,6 +43,11 @@
         .table thead th { padding: 13px 18px; background: #f7faf8; color: #53645b; border-bottom: 1px solid var(--line); font-size: 12px; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
         .table tbody td { padding: 14px 18px; border-color: #edf1ee; vertical-align: middle; }
         .field-name { font-weight: 700; }
+        .round-toggle { padding: 0; border: 0; background: transparent; color: var(--green); font-weight: 700; text-align: left; }
+        .round-toggle:hover { color: var(--green-dark); text-decoration: underline; }
+        .round-detail-cell { padding: 14px 18px !important; background: #fbfdfb; }
+        .application-detail-table { margin: 8px 0 2px; }
+        .application-detail-table th, .application-detail-table td { padding: 8px 10px !important; font-size: 13px; }
         .amount { color: var(--green-dark); font-weight: 700; }
         .empty-state { padding: 48px 20px; text-align: center; }
         .empty-icon { margin-bottom: 10px; font-size: 30px; }
@@ -75,7 +80,7 @@
             <div>
                 <div class="eyebrow">Water management</div>
                 <h1>Irrigation report</h1>
-                <p class="subtitle">Review recorded irrigation by season and field.</p>
+                <p class="subtitle">Review irrigation rounds and linked soil-moisture TAM refill events by season, field and date range.</p>
             </div>
             {% if season %}<div class="season-chip">Season · {{ season }}</div>{% endif %}
         </section>
@@ -94,7 +99,7 @@
         <section class="panel filter-panel" aria-labelledby="filters-title">
             <h2 class="panel-title" id="filters-title">Report filters</h2>
             <form method="get" class="row g-3 align-items-end">
-                <div class="col-12 col-md-5">
+                <div class="col-12 col-md-3">
                     <label for="season" class="form-label">Season</label>
                     <select name="season" id="season" class="form-select">
                         <option value="" {% if not season %}selected{% endif %}>All seasons</option>
@@ -103,7 +108,7 @@
                         {% endfor %}
                     </select>
                 </div>
-                <div class="col-12 col-md-5">
+                <div class="col-12 col-md-3">
                     <label for="field" class="form-label">Field</label>
                     <select name="field" id="field" class="form-select">
                         <option value="">All fields</option>
@@ -112,35 +117,153 @@
                         {% endfor %}
                     </select>
                 </div>
+                <div class="col-6 col-md-2">
+                    <label for="date_from" class="form-label">From date</label>
+                    <input type="date" name="date_from" id="date_from" class="form-control" value="{{ date_from }}">
+                </div>
+                <div class="col-6 col-md-2">
+                    <label for="date_to" class="form-label">To date</label>
+                    <input type="date" name="date_to" id="date_to" class="form-control" value="{{ date_to }}">
+                </div>
                 <div class="col-7 col-md-1 d-grid">
                     <button type="submit" class="btn btn-primary btn-filter">Apply</button>
                 </div>
                 <div class="col-5 col-md-1 d-grid">
-                    <a class="btn btn-outline-secondary btn-reset" href="{{ url_for('activities.irrigation_report') }}?season=&amp;field=">Clear</a>
+                    <a class="btn btn-outline-secondary btn-reset" href="{{ url_for('activities.irrigation_report') }}?season=&amp;field=&amp;date_from=&amp;date_to=">Clear</a>
                 </div>
             </form>
         </section>
 
         <section class="stats" aria-label="Filtered irrigation summary">
             <div class="panel stat-card">
-                <div class="stat-label">Irrigation records</div>
+                <div class="stat-label">Operational rounds</div>
+                <div class="stat-value">{{ round_count }}</div>
+            </div>
+            <div class="panel stat-card">
+                <div class="stat-label">TAM refill events</div>
                 <div class="stat-value">{{ records|length }}</div>
             </div>
             <div class="panel stat-card">
-                <div class="stat-label">Fields covered</div>
+                <div class="stat-label">Fields covered by rounds</div>
                 <div class="stat-value">{{ field_count }}</div>
             </div>
             <div class="panel stat-card">
-                <div class="stat-label">Total irrigation applied</div>
-                <div class="stat-value">{{ '%.1f'|format(total_mm|float) }}<span class="stat-unit">mm</span></div>
+                <div class="stat-label">Typical gap between rounds</div>
+                <div class="stat-value">{% if typical_interval_days is not none %}{{ typical_interval_days }}<span class="stat-unit">days</span>{% else %}—{% endif %}</div>
+                <div class="stat-label mt-1">Median for the same field and season</div>
             </div>
+        </section>
+
+        <section class="panel records-panel mb-4" aria-labelledby="rounds-title">
+            <div class="records-header">
+                <h2 id="rounds-title">Operational irrigation rounds</h2>
+                <span class="record-count">{{ rounds|length }} shown</span>
+            </div>
+            {% if rounds %}
+                <div class="table-responsive">
+                    <table class="table">
+                        <thead>
+                            <tr>
+                                <th>Round ID</th>
+                                <th>Field</th>
+                                <th>Start date</th>
+                                <th>Finish date</th>
+                                <th>Days since prior round</th>
+                                <th>Status</th>
+                                <th>Season</th>
+                                <th>Comments / remarks</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for row in rounds %}
+                                {% set detail_id = 'round-daily-' ~ loop.index %}
+                                <tr>
+                                    <td><button type="button" class="round-toggle" data-bs-toggle="collapse" data-bs-target="#{{ detail_id }}" aria-expanded="false" aria-controls="{{ detail_id }}">{{ row.get('Round ID', '') }} <span aria-hidden="true">⌄</span><span class="visually-hidden">Show daily records</span></button></td>
+                                    <td class="field-name">{{ row.get('Field', '') }}</td>
+                                    <td>{{ row.get('Start Date', '') or '—' }}</td>
+                                    <td>{{ row.get('Completion Date', '') or 'Not yet completed' }}</td>
+                                    <td>{% if row.get('Days Since Previous Round', '') != '' %}{{ row.get('Days Since Previous Round') }} days{% else %}First recorded round{% endif %}</td>
+                                    <td>{{ row.get('Status', '') }}</td>
+                                    <td>{{ row.get('Season', '') }}</td>
+                                    <td>{{ row.get('Remarks', '') or '—' }}</td>
+                                </tr>
+                                <tr>
+                                    <td colspan="8" class="round-detail-cell">
+                                        <div class="collapse" id="{{ detail_id }}">
+                                            <strong>Daily applications for {{ row.get('Field', '') }} · {{ row.get('Round ID', '') }}</strong>
+                                            {% set daily_records = applications_by_round.get(row.get('Round ID', '') | string, []) %}
+                                            {% if daily_records %}
+                                                <div class="table-responsive">
+                                                    <table class="table table-sm application-detail-table">
+                                                        <thead><tr><th>Date</th><th>Time</th><th>Hours</th><th>Flow (cusecs)</th><th>Estimated volume (m³)</th><th>Remarks</th></tr></thead>
+                                                        <tbody>
+                                                            {% for application in daily_records %}
+                                                                <tr>
+                                                                    <td>{{ application.get('Application Date', '') }}</td>
+                                                                    <td>{{ application.get('Start Time', '') }}–{{ application.get('End Time', '') }}</td>
+                                                                    <td>{{ application.get('Duration (Hours)', '') }}</td>
+                                                                    <td>{{ application.get('Flow Rate (cusecs)', '') or '—' }}</td>
+                                                                    <td>{{ application.get('Estimated Volume (m3)', '') or '—' }}</td>
+                                                                    <td>{{ application.get('Remarks', '') or '—' }}</td>
+                                                                </tr>
+                                                            {% endfor %}
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                            {% else %}
+                                                <p class="text-muted mb-0 mt-2">No daily application records are linked to this round.</p>
+                                            {% endif %}
+                                        </div>
+                                    </td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% else %}
+                <div class="empty-state">
+                    <div class="empty-icon" aria-hidden="true">📝</div>
+                    <strong>No operational rounds for these filters</strong>
+                    <p>Open an irrigation round in Irrigation Operations to build this report.</p>
+                </div>
+            {% endif %}
+        </section>
+
+        <section class="panel records-panel mb-4" aria-labelledby="spot-applications-title">
+            <div class="records-header">
+                <h2 id="spot-applications-title">Spot applications (not linked to rounds)</h2>
+                <span class="record-count">{{ spot_applications|length }} shown</span>
+            </div>
+            {% if spot_applications %}
+                <div class="table-responsive">
+                    <table class="table">
+                        <thead><tr><th>Date</th><th>Field</th><th>Time</th><th>Hours</th><th>Flow (cusecs)</th><th>Estimated volume (m³)</th><th>Remarks</th></tr></thead>
+                        <tbody>
+                            {% for application in spot_applications %}
+                                <tr>
+                                    <td>{{ application.get('Application Date', '') }}</td>
+                                    <td class="field-name">{{ application.get('Field', '') }}</td>
+                                    <td>{{ application.get('Start Time', '') }}–{{ application.get('End Time', '') }}</td>
+                                    <td>{{ application.get('Duration (Hours)', '') }}</td>
+                                    <td>{{ application.get('Flow Rate (cusecs)', '') or '—' }}</td>
+                                    <td>{{ application.get('Estimated Volume (m3)', '') or '—' }}</td>
+                                    <td>{{ application.get('Remarks', '') or '—' }}</td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% else %}
+                <div class="empty-state"><strong>No spot applications for these filters</strong><p>Spot applications are recorded separately from round-based irrigation.</p></div>
+            {% endif %}
         </section>
 
         <section class="panel records-panel" aria-labelledby="records-title">
             <div class="records-header">
-                <h2 id="records-title">Irrigation records</h2>
+                <h2 id="records-title">Soil-moisture TAM refill event history</h2>
                 <span class="record-count">{{ records|length }} shown</span>
             </div>
+            <div class="px-3 py-2 small text-muted">The 100 mm value is the modeled soil-water store refill to full TAM capacity. It is not measured physical irrigation volume.</div>
             {% if records %}
                 <div class="table-responsive">
                     <table class="table">
@@ -148,7 +271,7 @@
                             <tr>
                                 <th scope="col">Date</th>
                                 <th scope="col">Field</th>
-                                <th scope="col">Irrigation applied</th>
+                                <th scope="col">TAM refill marker</th>
                                 {% if records[0].get('Season') %}<th scope="col">Season</th>{% endif %}
                             </tr>
                         </thead>

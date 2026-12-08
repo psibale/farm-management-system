@@ -13,16 +13,16 @@
   },
   "report": [
     {
-      "AvgWeight": "6.18",
-      "Bundles": "19",
+      "AvgWeight": "6.73",
+      "Bundles": "20",
       "ERS": "0.00",
       "Field": "DG30001",
       "Grower": "TRUST",
       "Hectares": "3.036",
-      "TCH": "38.66",
+      "TCH": "44.32",
       "TSH": "0.00",
       "TonsSugar": "0.000",
-      "Yield": "117.36"
+      "Yield": "134.56"
     },
     {
       "AvgWeight": "5.66",
@@ -109,16 +109,16 @@
       "Yield": "17.46"
     },
     {
-      "AvgWeight": "5.41",
-      "Bundles": "127",
+      "AvgWeight": "5.50",
+      "Bundles": "128",
       "ERS": "0.00",
       "Field": "",
       "Grower": "TOTAL",
       "Hectares": "21.858",
-      "TCH": "31.41",
+      "TCH": "32.19",
       "TSH": "0.00",
       "TonsSugar": "0.000",
-      "Yield": "686.46"
+      "Yield": "703.66"
     }
   ],
   "seedcane_summary": {
