@@ -3016,10 +3016,60 @@ def generate_fertilizer_programme(
                 first_actual_urea_quantity
             )
 
+            # Compare post-basal recorded quantities with the seasonal
+            # requirement. If Top 1 alone covered the full requirement,
+            # Top 2 is recorded as fulfilled on the same application date.
+            sa_applications = find_actual_fertilizer_applications(
+                field,
+                "SA",
+                planned_basal_date,
+                fertilizer_df,
+                season_start,
+                season_end,
+                minimum_application_date=minimum_fertilizer_date
+            )
+            first_actual_sa_quantity = (
+                sa_applications[0]["quantity"]
+                if sa_applications
+                else 0
+            )
+            sa_total_requirement = calculate_fertilizer_requirement(
+                programme_area,
+                rates["SA_TOP_1"] + rates["SA_TOP_2"]
+            )
+            sa_top_1_quantity = calculate_fertilizer_requirement(
+                programme_area,
+                rates["SA_TOP_1"]
+            )
+            sa_full_load_at_top_1 = bool(
+                sa_applications
+                and sa_applications[0]["quantity"] >= sa_total_requirement
+            )
+            sa_top_2_quantity = (
+                calculate_fertilizer_requirement(
+                    programme_area,
+                    rates["SA_TOP_2"]
+                )
+                if sa_full_load_at_top_1 or not sa_applications
+                else max(
+                    0,
+                    sa_total_requirement - round(first_actual_sa_quantity)
+                )
+            )
+
             fertilizer_area = urea_allocation["area"]
             urea_total_requirement = urea_allocation["total"]
             urea_top_1_quantity = urea_allocation["top_1"]
             urea_top_2_quantity = urea_allocation["top_2"]
+            urea_full_load_at_top_1 = bool(
+                urea_applications
+                and urea_applications[0]["quantity"] >= urea_total_requirement
+            )
+            if urea_full_load_at_top_1:
+                urea_top_2_quantity = calculate_fertilizer_requirement(
+                    programme_area,
+                    rates["UREA_TOP_2"]
+                )
 
         else:
 
@@ -3033,6 +3083,13 @@ def generate_fertilizer_programme(
             urea_top_2_quantity = 0
 
             urea_total_requirement = urea_top_1_quantity
+            sa_top_1_quantity = calculate_fertilizer_requirement(
+                fertilizer_area,
+                rates["SA_TOP_1"]
+            )
+            sa_top_2_quantity = 0
+            sa_full_load_at_top_1 = False
+            urea_full_load_at_top_1 = False
 
         # ==================================================
         # BASAL FERTILIZERS
@@ -3231,11 +3288,7 @@ def generate_fertilizer_programme(
                     )
 
                 elif fertilizer == "SA":
-
-                    quantity = calculate_fertilizer_requirement(
-                        programme_area,
-                        rate
-                    )
+                    quantity = sa_top_1_quantity
 
                     actual_fertilizer_date = (
                         actual_sa_top_1
@@ -3378,6 +3431,9 @@ def generate_fertilizer_programme(
                             actual_urea_top_2
                         )
 
+                        if urea_full_load_at_top_1:
+                            actual_fertilizer_date = actual_urea_top_1
+
                         # ----------------------------------------------
                         # UREA TOP 2 PLANNING
                         # ----------------------------------------------
@@ -3400,15 +3456,14 @@ def generate_fertilizer_programme(
                             )
 
                     else:
-
-                        quantity = calculate_fertilizer_requirement(
-                            programme_area,
-                            rate
-                        )
+                        quantity = sa_top_2_quantity
 
                         actual_fertilizer_date = (
                             actual_sa_top_2
                         )
+
+                        if sa_full_load_at_top_1:
+                            actual_fertilizer_date = actual_sa_top_1
 
                         # ----------------------------------------------
                         # SA TOP 2 PLANNING

@@ -12708,6 +12708,15 @@ def _get_processed_fertilizer_schedule_uncached(season):
                         fertilizer_top1
                     )
 
+                elif first_actual_quantity >= total_requirement:
+
+                    # A full seasonal load recorded in Top 1 also
+                    # fulfils the planned Top 2 allocation on that date.
+                    # Keep the normal split across both schedule rows.
+                    if top2_rate > 0:
+                        fertilizer_top1 = total_requirement // 2
+                        fertilizer_top2 = total_requirement - fertilizer_top1
+
             planned_top1 = whole_bags(
                 fertilizer_top1
             )
@@ -12858,6 +12867,18 @@ def _get_processed_fertilizer_schedule_uncached(season):
                         )
                     )
 
+                elif (
+                    operation == "TOP DRESSING 2"
+                    and actual_applications
+                    and whole_bags(actual_applications[0].get("quantity", 0))
+                    >= total_requirement
+                ):
+                    # Top 1 carried the complete seasonal load; mark
+                    # Top 2 complete on the same date without counting
+                    # its bags a second time as actual application.
+                    actual = 0
+                    actual_date = actual_applications[0].get("date")
+
                 else:
 
                     actual = 0
@@ -12873,6 +12894,16 @@ def _get_processed_fertilizer_schedule_uncached(season):
                 actual,
                 actual_date
             )
+
+            if (
+                operation == "TOP DRESSING 2"
+                and actual_applications
+                and whole_bags(actual_applications[0].get("quantity", 0))
+                >= total_requirement
+            ):
+                record["Balance (bags)"] = 0
+                record["Balance Display"] = "Complete"
+                record["Status"] = "APPLIED"
 
         # ==================================================
         # TOP DRESSING 1 DATE
